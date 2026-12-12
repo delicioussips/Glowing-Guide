@@ -273,7 +273,6 @@ export function PackagingTraceSummary({ data }){
       {runs.map((r,i)=>(
         <div key={i} style={{ display:"flex", gap:12, flexWrap:"wrap", alignItems:"center", fontSize:12, padding:"3px 0" }}>
           <span style={{ fontFamily:"monospace", fontWeight:700, fontSize:14, color:r.finishedCode?"#F5EDD8":"rgba(255,255,255,0.3)" }}>{r.finishedCode||"no code yet"}</span>
-          {i===0&&data.codeBackfilled&&<span style={{ fontSize:10, color:TEAL, border:`1px solid ${TEAL}55`, borderRadius:4, padding:"1px 6px" }}>added after the fact</span>}
           <span style={{ color:"rgba(255,255,255,0.5)" }}>{r.pkgDate||""} · {r.unitsProduced||"?"} units · best by {r.bestBefore||"—"}</span>
           {(r.packLots||[]).map(l=><span key={l.lotId} style={{ color:GOLD, fontSize:11 }}>{l.lotCode} ({l.supplier} {l.supplierLot})</span>)}
         </div>
@@ -454,7 +453,7 @@ function printTrace(query, results, orders, receiving){
     const src=sources.map(b=>`<tr><td>${esc(b.step)}</td><td>${esc(b.batch)} (${esc(b.poNumber)})</td><td>${esc(b.origin)}</td><td><b>${esc(b.bagMarks)}</b></td><td>${esc(b.bagsUsed||"?")}${b.planned?" (planned)":""}</td><td>${b.receipts.map(r=>`${esc(r.date)} · ${esc(r.supplier)} · DO ${esc(r.deliveryOrder||"—")}`).join("<br>")||"—"}</td></tr>`).join("");
     const pk=run.packLots.map(l=>`<tr><td>${esc(l.lotCode)}</td><td>${esc(l.item)}</td><td>${esc(l.supplier)}</td><td>${esc(l.supplierLot)}</td></tr>`).join("");
     const sh=ships.map(s=>`<tr><td>${esc(s.date)}</td><td>${esc(s.customer)}</td><td>${esc(s.customerPO)}</td><td>${esc(s.qty)}</td><td>${esc(s.method)}</td><td>${esc(s.carrierRef)}</td><td>${esc(s.loadedBy)}</td></tr>`).join("");
-    return `<div class="run"><h2>${esc(run.code||"(no code)")} ${run.backfilled?'<span class="tag">code added after the fact</span>':""}</h2>
+    return `<div class="run"><h2>${esc(run.code||"(no code)")}</h2>
       <div class="meta">${esc(run.prod.productName)} · ${esc(run.po.customer)} · Our ${esc(run.po.poNumber)} line ${run.line} · Batch ${esc(run.prod.batchNumber)}${run.sourceBatch!==run.prod.batchNumber?` (coffee from ${esc(run.sourceBatch)})`:""}<br>
       Packed ${esc(run.packDate||"—")} · Best before ${esc(run.bestBefore||"—")} · Units produced <b>${esc(run.units||"?")}</b> · Units shipped <b>${shipped}</b>${run.customerBoxCode?` · Customer box code ${esc(run.customerBoxCode)}`:""}</div>
       <h3>Coffee &amp; ingredients (backward)</h3>${src?`<table><tr><th>Step</th><th>Batch</th><th>Origin</th><th>Bag marks / lot</th><th>Bags</th><th>Received</th></tr>${src}</table>`:"<p>No bag records on this line.</p>"}
@@ -496,7 +495,6 @@ export function TraceRecall({ orders, receiving, onBackfill, onOpenPO }){
           <div key={run.key} style={{ marginBottom:12, border:`1px solid ${GOLD}33`, borderRadius:10, padding:"12px 15px", background:"rgba(255,255,255,0.02)" }}>
             <div style={{ display:"flex", gap:12, alignItems:"center", flexWrap:"wrap" }}>
               <span style={{ fontFamily:"monospace", fontSize:17, fontWeight:700, color:GOLD }}>{run.code||"(no code)"}</span>
-              {run.backfilled && <span style={{ fontSize:10, color:TEAL, border:`1px solid ${TEAL}55`, borderRadius:4, padding:"1px 6px" }}>added after the fact</span>}
               <span style={{ fontSize:13 }}>{run.prod.productName}</span>
               <span style={{ fontSize:12, color:"rgba(255,255,255,0.5)" }}>{run.po.customer}</span>
               <button onClick={()=>onOpenPO(run.po.id)} style={{ background:"none", border:"none", color:PURPLE, cursor:"pointer", fontSize:12 }}>{run.po.poNumber} →</button>
@@ -522,7 +520,7 @@ export function TraceRecall({ orders, receiving, onBackfill, onOpenPO }){
       <div style={{ marginTop:28, padding:14, border:"1px dashed rgba(255,255,255,0.15)", borderRadius:10 }}>
         <div style={{ fontSize:13, fontWeight:700, marginBottom:4 }}>Codes for past packaging runs</div>
         <div style={{ fontSize:12, color:"rgba(255,255,255,0.5)", marginBottom:10 }}>
-          {missing ? `${missing} past packaging run${missing!==1?"s have":" has"} no finished lot code. This adds a code to each (from its pack date and batch), marked "added after the fact". It only adds fields — nothing existing is changed or removed.` : "Every packaging run has a lot code."}
+          {missing ? `${missing} past packaging run${missing!==1?"s have":" has"} no finished lot code. This adds a code to each (from its pack date and batch). It only adds fields — nothing existing is changed or removed.` : "Every packaging run has a lot code."}
         </div>
         {missing>0 && <button disabled={busy} onClick={async()=>{ if(!window.confirm(`Add lot codes to ${missing} past packaging runs?`)) return; setBusy(true); try{ const n=await onBackfill(); setMsg(`✓ Added codes to ${n} runs.`); }catch(e){ setMsg("Error: "+e.message); } setBusy(false); }} style={mkBtn(TEAL,{opacity:busy?0.5:1})}>{busy?"Working…":"Add codes to past runs"}</button>}
         {msg && <span style={{ marginLeft:12, fontSize:12, color:GREEN }}>{msg}</span>}
