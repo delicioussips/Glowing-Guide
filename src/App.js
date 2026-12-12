@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createClient } from '@supabase/supabase-js';
+import { maxNumber, assignPackagingCodes, addMonths, backfillOrders, PackagingTracePanel, PackagingTraceSummary, ShipmentsPanel, PackagingMaterialsLog, ShipLog, TraceRecall } from './traceability';
 
 
 // ─── CONFIG — PASTE YOUR KEYS HERE ──────────────────────────────────────────
@@ -145,9 +146,19 @@ const insertCustomer = async (name) => {
   if (error) console.warn("Could not save customer:", error.message);
 };
 
+// ─── PACKAGING MATERIAL LOTS (new table: packaging_lots) ────────────────────
+const fetchPackLots = async () => {
+  const { data, error } = await supabase.from('packaging_lots').select('*').order('created_at', { ascending: false });
+  if (error) throw error;
+  return (data || []).map(r => ({ ...r.data, id: r.id }));
+};
+const insertPackLot = async (rec) => { const { error } = await supabase.from('packaging_lots').insert([{ id: rec.id, data: rec }]); if (error) throw error; };
+const updatePackLot = async (rec) => { const { error } = await supabase.from('packaging_lots').update({ data: rec }).eq('id', rec.id); if (error) throw error; };
+const deletePackLot = async (id) => { const { error } = await supabase.from('packaging_lots').delete().eq('id', id); if (error) throw error; };
+
 // ─── REAL-TIME SUBSCRIPTIONS ─────────────────────────────────────────────────
 // Call this once on app load — fires callback whenever any employee changes data
-const subscribeAll = (onOrdersChange, onReceivingChange, onAdjChange, onCuppingChange, onCustomersChange) => {
+const subscribeAll = (onOrdersChange, onReceivingChange, onAdjChange, onCuppingChange, onCustomersChange, onPackLotsChange) => {
   const channel = supabase
     .channel('crm-realtime')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' },       () => onOrdersChange())
@@ -155,13 +166,14 @@ const subscribeAll = (onOrdersChange, onReceivingChange, onAdjChange, onCuppingC
     .on('postgres_changes', { event: '*', schema: 'public', table: 'inv_adjustments'},() => onAdjChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'cupping' },       () => onCuppingChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' },     () => onCustomersChange?.())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'packaging_lots' },() => onPackLotsChange?.())
     .subscribe();
   return () => supabase.removeChannel(channel);
 };
 
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
-const WORKFLOW = ["production","receiving","inventory","roast","grinding","blending","packaging","cupping"];
+const WORKFLOW = ["production","receiving","packmaterials","inventory","roast","grinding","blending","packaging","shiplog","cupping","trace"];
 const MODULE_META = {
   production:{ label:"Production Orders", icon:"📋", accent:"#A855F7" },
   receiving: { label:"Receiving Log",     icon:"📦", accent:"#C8702A" },
@@ -171,10 +183,15 @@ const MODULE_META = {
   blending:  { label:"Blending Log",      icon:"🔄", accent:"#1AB8CF" },
   packaging: { label:"Packaging Log",     icon:"🛍️", accent:"#D4A853" },
   cupping:   { label:"Cupping Log",         icon:"☕", accent:"#5BA4A4" },
+  packmaterials: { label:"Packaging Materials", icon:"🧻", accent:"#D4A853" },
+  shiplog:   { label:"Ship Log",          icon:"🚚", accent:"#1AB8CF" },
+  trace:     { label:"Trace / Recall",    icon:"🔎", accent:"#E8531A" },
 };
 const PROCESS_STEPS = ["roast","grinding","blending","packaging"];
 const STEP_LABELS   = { roast:"Roast", grinding:"Grind", blending:"Blend", packaging:"Package" };
+// Numbers continue from the highest PO / batch number already saved, so they never restart after a page reload.
 const counters = { po:0, batch:0 };
+const seedCounters = (orders)=>{ counters.po=Math.max(counters.po,maxNumber(orders,"po")); counters.batch=Math.max(counters.batch,maxNumber(orders,"batch")); };
 const nextPO    = ()=>{ counters.po++;    return `PO-${String(counters.po).padStart(4,"0")}`; };
 const nextBatch = ()=>{ counters.batch++; return `BCH-${String(counters.batch).padStart(4,"0")}`; };
 
@@ -409,11 +426,13 @@ function printReport(po){
         roast:     ["roastDate","totalGreenWt","roastedWeight","startTemp","endTemp","duration","colorScore","operator"],
         grinding:  ["grindDate","inputWeight","outputWeight","grindSize","colorScore","operator"],
         blending:  ["blendDate","totalWeight","operator"],
-        packaging: ["packDate","unitsProd","totalNetWt","packMaterial","bestBefore","qcStatus","operator"],
+        packaging: ["finishedCode","pkgDate","unitsProduced","netWeight","bestBefore","sourceBatch","customerBoxCode","packagingMaterial","qcStatus","operator"],
       }[step]||[];
       const rows = fields.filter(k=>data[k]).map(k=>`<tr><td class="k">${k.replace(/([A-Z])/g," $1").trim()}</td><td class="v">${data[k]}</td></tr>`).join("");
       const bags = data.selectedBags?.length ? `<div class="bags">Bags: ${data.selectedBags.map(b=>`${b.origin}/${b.bagMarks} ×${b.bagsUsed}`).join(", ")}</div>` : "";
-      return `<div class="step done" style="border-left:3px solid ${color}"><b style="color:${color}">${STEP_ICON[step]||"•"} ${STEP_LABELS[step]}</b>${bags}<table>${rows}</table></div>`;
+      const lots = data.packLots?.length ? `<div class="bags">Packaging lots: ${data.packLots.map(l=>`${l.lotCode} ${l.item} (${l.supplier} lot ${l.supplierLot})`).join(", ")}</div>` : "";
+      const runs = data.extraRuns?.length ? `<div class="bags">More runs: ${data.extraRuns.map(r=>`${r.finishedCode} · ${r.pkgDate} · ${r.unitsProduced} units · best by ${r.bestBefore}`).join("; ")}</div>` : "";
+      return `<div class="step done" style="border-left:3px solid ${color}"><b style="color:${color}">${STEP_ICON[step]||"•"} ${STEP_LABELS[step]}</b>${bags}${lots}${runs}<table>${rows}</table></div>`;
     }).join("");
 
     const plannedBagsHtml = (prod.plannedBags||[]).length>0
@@ -2008,7 +2027,7 @@ function getStepFields(step){
       {name:"pkgDate",label:"Date",type:"date"},
       {name:"unitsProduced",label:"Units Produced",type:"number"},
       {name:"netWeight",label:"Total Net Weight (lbs)",type:"number"},
-      {name:"packagingMaterial",label:"Packaging Material",type:"text"},
+      {name:"packagingMaterial",label:"Packaging Notes (optional)",type:"text"},
       {name:"firstBagWeight",label:"First Bag Weight (lbs)",type:"number"},
       {name:"middleBagWeight",label:"Middle Bag Weight (lbs)",type:"number"},
       {name:"finalBagWeight",label:"Final Bag Weight (lbs)",type:"number"},
@@ -2020,7 +2039,7 @@ function getStepFields(step){
   }[step]||[];
 }
 
-function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep, onToggleRequired, onChangeStatus, onUpdateOrder, onCopyOrder, customers }){
+function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep, onToggleRequired, onChangeStatus, onUpdateOrder, onCopyOrder, customers, orders, packLots, onSaveShipments }){
   const [activeStep,setActiveStep]=useState(null);
   const [drafts,setDrafts]=useState({});
   const [stepFlash,setStepFlash]=useState(null);
@@ -2059,15 +2078,27 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
     setD(stepKey,"selectedBags",cur.map(b=>b.key===bagKey?{...b,bagsUsed:qty}:b));
   };
 
+  // Date fields show today's date in the form; save what is shown. Best-before defaults to 12 months after the pack date.
+  const withDefaults=(step,data)=>{
+    const out={...data};
+    getStepFields(step).forEach(f=>{ if(f.type==="date" && !out[f.name]) out[f.name]= f.name==="bestBefore" ? addMonths(out.pkgDate||today(),12) : today(); });
+    return out;
+  };
   const handleSaveStep=(prod,step)=>{
     const key=`${prod.id}_${step}`;
-    onUpdateStep(po.id,key,{...(drafts[key]||{}),completedAt:new Date().toISOString(),batchNumber:prod.batchNumber});
+    let data=withDefaults(step,{...(drafts[key]||{}),completedAt:new Date().toISOString(),batchNumber:prod.batchNumber});
+    if(step==="packaging") data=assignPackagingCodes(data,prod,orders||[]);
+    onUpdateStep(po.id,key,data);
     setActiveStep(null);
     setStepFlash(key); setTimeout(()=>setStepFlash(null),2500);
   };
 
   const startEditStep=(key,data)=>{ setEditingStep(key); setEditDraft({...data}); };
-  const saveEditStep=(poId,key)=>{ onUpdateStep(poId,key,{...editDraft,completedAt:editDraft.completedAt}); setEditingStep(null); };
+  const saveEditStep=(poId,key)=>{
+    let data={...editDraft,completedAt:editDraft.completedAt};
+    if(key.endsWith("_packaging")){ const prod=po.products.find(p=>`${p.id}_packaging`===key); if(prod) data=assignPackagingCodes(data,prod,orders||[]); }
+    onUpdateStep(poId,key,data); setEditingStep(null);
+  };
 
   const sc=s=>s==="Open"?"#3DAA6A":s==="In Progress"?"#D4A853":"#7C6AE8";
 
@@ -2270,13 +2301,14 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
                         {done && !isEditing && (
                           <div style={{ padding:"10px 15px 14px", borderTop:"1px solid rgba(255,255,255,0.05)" }}>
                             <div style={{ display:"flex", gap:16, flexWrap:"wrap" }}>
-                              {Object.entries(stepData).filter(([k,v])=>k!=="completedAt"&&k!=="selectedBags"&&v&&String(v).length<80).map(([k,v])=>(
+                              {Object.entries(stepData).filter(([k,v])=>k!=="completedAt"&&k!=="selectedBags"&&v&&typeof v!=="object"&&String(v).length<80).map(([k,v])=>(
                                 <div key={k}>
                                   <div style={{ fontSize:9, color:"rgba(255,255,255,0.28)", textTransform:"uppercase", letterSpacing:"0.08em" }}>{k.replace(/([A-Z])/g," $1").trim()}</div>
                                   <div style={{ fontSize:12, color:"#F5EDD8", marginTop:2 }}>{String(v)}</div>
                                 </div>
                               ))}
                             </div>
+                            {step==="packaging" && <PackagingTraceSummary data={stepData}/>}
                             {stepData.selectedBags?.length>0 && (
                               <div style={{ marginTop:10 }}>
                                 <div style={{ fontSize:10, color:"rgba(255,255,255,0.3)", textTransform:"uppercase", letterSpacing:"0.08em", marginBottom:6 }}>Bags Used</div>
@@ -2322,6 +2354,7 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
                                 )}
                               </div>
                             )}
+                            {step==="packaging" && <PackagingTracePanel data={editDraft} set={(k,v)=>setEditDraft(p=>({...p,[k]:v}))} prod={prod} po={po} orders={orders||[]} packLots={packLots||[]}/>}
                             <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))", gap:"11px 15px", marginBottom:14 }}>
                               {getStepFields(step).map(f=>(
                                 <div key={f.name} style={f.full?{gridColumn:"1/-1"}:{}}>
@@ -2413,11 +2446,12 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
                               </div>
                             )}
 
+                            {step==="packaging" && <PackagingTracePanel data={drafts[stepKey]||{}} set={(k,v)=>setD(stepKey,k,v)} prod={prod} po={po} orders={orders||[]} packLots={packLots||[]}/>}
                             <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))", gap:"12px 15px", marginBottom:14 }}>
                               {getStepFields(step).map(f=>(
                                 <div key={f.name} style={f.full?{gridColumn:"1/-1"}:{}}>
                                   <label style={lbl}>{f.label}</label>
-                                  <Fld type={f.type||"text"} options={f.options} value={getD(stepKey,f.name)||(f.type==="date"?today():"")} onChange={v=>setD(stepKey,f.name,v)}/>
+                                  <Fld type={f.type||"text"} options={f.options} value={getD(stepKey,f.name)||(f.type==="date"?(f.name==="bestBefore"?addMonths(getD(stepKey,"pkgDate")||today(),12):today()):"")} onChange={v=>setD(stepKey,f.name,v)}/>
                                 </div>
                               ))}
                             </div>
@@ -2433,6 +2467,7 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
               </div>
             );
           })}
+          {onSaveShipments && <ShipmentsPanel po={po} onSave={ships=>onSaveShipments(po.id,ships)}/>}
         </div>
       </div>
     </div>
@@ -2767,6 +2802,8 @@ export default function CoffeeCRM(){
   const [invAdjustments,setInvAdj]  = useState([]);
   const [cuppingRecords,setCupping] = useState([]);
   const [customers,setCustomers]    = useState([]);
+  const [packLots,setPackLots]      = useState([]);
+  const [packLotsMissing,setPackLotsMissing] = useState(false);
   const [viewingPO,setViewingPO]    = useState(null);
   const [loading,setLoading]        = useState(true);
   const [syncError,setSyncError]    = useState("");
@@ -2780,15 +2817,20 @@ export default function CoffeeCRM(){
     try{ const d=await fetchCustomers(); if(d.length>0) setCustomers(d); }catch(e){ /* silently fail */ }
   },[]);
 
+  const loadPackLots  = useCallback(async()=>{
+    try{ const d=await fetchPackLots(); setPackLots(d); setPackLotsMissing(false); }catch(e){ setPackLotsMissing(true); }
+  },[]);
+  useEffect(()=>{ seedCounters(orders); },[orders]);
+
   // Derive customers from orders as fallback if customers table is empty
   const allCustomers = customers.length>0 ? customers : [...new Set(orders.map(o=>o.customer).filter(Boolean))];
 
   useEffect(()=>{
-    Promise.all([loadOrders(),loadReceiving(),loadAdj(),loadCupping(),loadCustomers()])
+    Promise.all([loadOrders(),loadReceiving(),loadAdj(),loadCupping(),loadCustomers(),loadPackLots()])
       .finally(()=>setLoading(false));
-    const unsub = subscribeAll(loadOrders,loadReceiving,loadAdj,loadCupping,loadCustomers);
+    const unsub = subscribeAll(loadOrders,loadReceiving,loadAdj,loadCupping,loadCustomers,loadPackLots);
     return unsub;
-  },[loadOrders,loadReceiving,loadAdj,loadCupping,loadCustomers]);
+  },[loadOrders,loadReceiving,loadAdj,loadCupping,loadCustomers,loadPackLots]);
 
   // ── Build inventory ledger (computed from loaded data) ───────────────────
   const ledger={};
@@ -2949,6 +2991,27 @@ export default function CoffeeCRM(){
     setCupping(prev=>prev.map(r=>r.id===rec.id?rec:r));
     try{ await updateCupping(rec); }catch(e){ setSyncError(e.message); }
   };
+  // ── Traceability handlers ───────────────────────────────────────────────────
+  const handleSaveShipments=(poId,shipments)=>{
+    setOrders(prev=>prev.map(o=>{
+      if(o.id!==poId) return o;
+      const updated={...o,shipments};
+      updateOrder(updated).catch(e=>setSyncError(e.message));
+      return updated;
+    }));
+  };
+  const handleSavePackLot=async(rec)=>{ setPackLots(p=>[rec,...p]); try{ await insertPackLot(rec); }catch(e){ setSyncError(e.message); } };
+  const handleUpdatePackLot=async(rec)=>{ setPackLots(p=>p.map(l=>l.id===rec.id?rec:l)); try{ await updatePackLot(rec); }catch(e){ setSyncError(e.message); } };
+  const handleDeletePackLot=async(id)=>{ setPackLots(p=>p.filter(l=>l.id!==id)); try{ await deletePackLot(id); }catch(e){ setSyncError(e.message); } };
+  // Adds lot codes to past packaging steps. Works from a fresh copy of the database so nobody's newer edits are overwritten.
+  const handleBackfill=async()=>{
+    const fresh=await fetchOrders();
+    const { orders:changed }=backfillOrders(fresh);
+    for(const o of changed){ await updateOrder(o); }
+    await loadOrders();
+    return changed.reduce((n,o)=>n+Object.values(o.steps).filter(s=>s.codeBackfilled).length,0);
+  };
+
   // ── Delete handlers ─────────────────────────────────────────────────────────
   const handleDeleteOrder=async(id)=>{
     setOrders(p=>p.filter(o=>o.id!==id));
@@ -2994,6 +3057,15 @@ export default function CoffeeCRM(){
             "Total lbs": bal*(Number(r.weightPerBag)||0), Status: bal<=0?"Empty":bal<=5?"Low Stock":"In Stock"
           };
         });
+      } else if(tabName==="packmaterials"){
+        data = packLots.map(l=>({ "Our Lot": l.lotCode, Received: l.date, Supplier: l.supplier, Item: l.item, Description: l.description||"",
+          "Supplier Lot": l.supplierLot, Qty: l.qty, Unit: l.unit, "Invoice #": l.invoice||"", "Letter/COA on file": l.letterOnFile||"", Status: l.status||"Active", Notes: l.notes||"" }));
+      } else if(tabName==="shiplog" || tabName==="trace"){
+        data = [];
+        orders.forEach(po=>(po.shipments||[]).forEach(sh=>(sh.items||[]).forEach(it=>data.push({
+          Date: sh.date, Customer: sh.customer, "Customer PO": sh.customerPO||"", "Our PO": po.poNumber, "Lot Code": it.code, Qty: it.qty,
+          Method: sh.method||"", "Carrier/Ref": sh.carrierRef||"", "Loaded By": sh.loadedBy||"", Notes: sh.notes||"" }))));
+        if(data.length===0) data=[{Note:"No shipments recorded"}];
       } else if(tabName==="cupping"){
         data = [];
         cuppingRecords.forEach(r=>{
@@ -3115,6 +3187,9 @@ export default function CoffeeCRM(){
           {active==="production" && <ProductionOrders orders={orders} onCreateOrder={handleCreateOrder} onViewOrder={id=>setViewingPO(id)} onDeleteOrder={handleDeleteOrder} customers={allCustomers} inventoryRows={inventoryRows}/>}
           {active==="receiving"  && <ReceivingLog onSave={handleSaveReceiving} records={receiving} onUpdateRecord={handleUpdateRecord} onDeleteRecord={handleDeleteReceiving}/>}
           {active==="inventory"  && <InventoryLog receivingRecords={receiving} orderPulls={orderPulls} invAdjustments={invAdjustments} onAddAdjustment={handleAddAdj} onUpdateReceivingCost={handleUpdateReceivingCost} onDeleteInventoryItem={handleDeleteInventoryItem}/>}
+          {active==="packmaterials" && <PackagingMaterialsLog lots={packLots} orders={orders} onSave={handleSavePackLot} onUpdate={handleUpdatePackLot} onDelete={handleDeletePackLot} tableMissing={packLotsMissing}/>}
+          {active==="shiplog"    && <ShipLog orders={orders} onOpenPO={id=>setViewingPO(id)}/>}
+          {active==="trace"      && <TraceRecall orders={orders} receiving={receiving} onBackfill={handleBackfill} onOpenPO={id=>setViewingPO(id)}/>}
           {active==="cupping"    && <CuppingLog cuppingRecords={cuppingRecords} onSave={handleSaveCupping} onUpdate={handleUpdateCupping} onDelete={handleDeleteCupping} orders={orders} inventoryRows={inventoryRows}/>}
           {["roast","grinding","blending","packaging"].includes(active) && (
             <div>
@@ -3152,7 +3227,7 @@ export default function CoffeeCRM(){
         </div>
       </div>
 
-      {viewPO && <PODetailModal po={viewPO} inventoryRows={inventoryRows} onClose={()=>setViewingPO(null)} onUpdateStep={handleUpdateStep} onDeleteStep={handleDeleteStep} onToggleRequired={handleToggleRequired} onChangeStatus={handleChangeStatus} onUpdateOrder={handleUpdateOrder} onCopyOrder={handleCopyOrder} customers={allCustomers}/>}
+      {viewPO && <PODetailModal po={viewPO} inventoryRows={inventoryRows} onClose={()=>setViewingPO(null)} onUpdateStep={handleUpdateStep} onDeleteStep={handleDeleteStep} onToggleRequired={handleToggleRequired} onChangeStatus={handleChangeStatus} onUpdateOrder={handleUpdateOrder} onCopyOrder={handleCopyOrder} customers={allCustomers} orders={orders} packLots={packLots} onSaveShipments={handleSaveShipments}/>}
     </div>
   );
 }
