@@ -82,10 +82,11 @@ export function buildRuns(orders){
     const base={ po, prod, line:li+1, step:s, sourceBatch:s.sourceBatch||prod.batchNumber, customerBoxCode:s.customerBoxCode||"" };
     runs.push({ ...base, key:`${po.id}_${prod.id}_main`, code:s.finishedCode||"", backfilled:!!s.codeBackfilled,
       packDate:normDate(s.pkgDate||s.packDate||(s.completedAt||"").slice(0,10)), bestBefore:s.bestBefore||"",
-      units:s.unitsProduced||s.unitsProd||"", packLots:s.packLots||[], legacyMaterial:s.packagingMaterial||s.packMaterial||"" });
+      units:s.unitsProduced||s.unitsProd||"", packLots:s.packLots||[], legacyMaterial:s.packagingMaterial||s.packMaterial||"",
+      materialCodes:(s.materialCodes||[]).filter(c=>!(s.packLots||[]).some(l=>l.materialCode===c)) });
     (s.extraRuns||[]).forEach((r,ri)=>runs.push({ ...base, key:`${po.id}_${prod.id}_r${ri}`, code:r.finishedCode||"", backfilled:false,
       packDate:normDate(r.pkgDate), bestBefore:r.bestBefore||"", units:r.unitsProduced||"", packLots:r.packLots||[],
-      customerBoxCode:r.customerBoxCode||base.customerBoxCode, legacyMaterial:"" }));
+      customerBoxCode:r.customerBoxCode||base.customerBoxCode, legacyMaterial:"", materialCodes:[] }));
   }));
   return runs;
 }
@@ -142,7 +143,7 @@ export function searchRuns(orders, receiving, query){
   const runs=buildRuns(orders);
   return runs.filter(r=>{
     const hay=[r.code,r.prod.batchNumber,r.sourceBatch,r.po.poNumber,r.bestBefore,r.packDate,r.po.customer,r.prod.productName,r.customerBoxCode,r.legacyMaterial,
-      ...r.packLots.flatMap(l=>[l.lotCode,l.materialCode,l.supplierLot,l.supplier,l.item]),
+      ...r.packLots.flatMap(l=>[l.lotCode,l.materialCode,l.supplierLot,l.supplier,l.item]), ...(r.materialCodes||[]),
       ...coffeeSources(orders,receiving,r).flatMap(b=>[b.bagMarks,b.origin,...b.receipts.map(x=>x.deliveryOrder)]),
       ...(r.po.shipments||[]).filter(sh=>(sh.items||[]).some(i=>i.code===r.code)).flatMap(sh=>[sh.customerPO,sh.customer])];
     return hay.some(v=>v&&String(v).toUpperCase().includes(q));
@@ -194,7 +195,7 @@ export function lotOnHand(lot, orders){
   const used=lotUses(orders, lot.id).reduce((s,u)=>s+u.qty,0);
   const adj=(lot.adjustments||[]).reduce((s,a)=>s+(Number(a.qty)||0),0);
   const received=Number(lot.unitsReceived ?? lot.qty)||0;
-  return { received, used, adj, onHand: received+adj-used };
+  return { received, used, adj, onHand: received+adj-used, countNeeded: !!lot.qtyUnknown };
 }
 // Kept for older callers
 export const nextPackLotCode = (rows, dateStr) => nextMaterialLotCode(rows, "PK", dateStr);
@@ -309,6 +310,7 @@ export function PackagingTraceSummary({ data }){
   const runs=[{label:"Run 1",finishedCode:data.finishedCode,pkgDate:data.pkgDate,unitsProduced:data.unitsProduced,bestBefore:data.bestBefore,packLots:data.packLots},...(data.extraRuns||[]).map((r,i)=>({label:`Run ${i+2}`,...r}))];
   return (
     <div style={{ marginTop:10, padding:"9px 11px", background:`${GOLD}0C`, border:`1px solid ${GOLD}33`, borderRadius:7 }}>
+      {(data.materialCodes||[]).filter(c=>!(data.packLots||[]).some(l=>l.materialCode===c)).map(c=><div key={c} style={{ fontSize:11, color:GOLD, marginBottom:4 }}>Packaging material <b style={{ fontFamily:"monospace" }}>{c}</b> <span style={{ color:"rgba(255,255,255,0.45)" }}>(delivery not recorded)</span></div>)}
       {data.sourceBatch && <div style={{ fontSize:11, color:"rgba(255,255,255,0.5)", marginBottom:6 }}>Coffee from batch <b style={{ color:PURPLE }}>{data.sourceBatch}</b>{data.customerBoxCode&&<> · Customer box code <b style={{ color:"#F5EDD8" }}>{data.customerBoxCode}</b></>}</div>}
       {runs.map((r,i)=>(
         <div key={i} style={{ display:"flex", gap:12, flexWrap:"wrap", alignItems:"center", fontSize:12, padding:"3px 0" }}>
@@ -501,10 +503,10 @@ export function PackagingMaterialsLog({ lots:rows, orders, onSave, onUpdate, onD
                 <td style={{ ...td, fontFamily:"monospace", color:GOLD, fontWeight:700, fontSize:13 }}>{l.lotCode}</td>
                 <td style={td}>{l.materialName||l.item}</td><td style={td}>{l.date}</td>
                 <td style={td}>{l.supplier}{l.supplierLot?<div style={{ color:"rgba(255,255,255,0.45)" }}>lot {l.supplierLot}</div>:null}</td>
-                <td style={td}>{c.received}</td>
+                <td style={td}>{c.countNeeded?"?":c.received}</td>
                 <td style={td}><button onClick={()=>toggle(l.id,"uses")} style={{ background:"none", border:"none", color:"#F5EDD8", cursor:"pointer", textDecoration:"underline dotted", padding:0 }}>{c.used}</button></td>
                 <td style={td}>{c.adj>0?"+":""}{c.adj||""}</td>
-                <td style={{ ...td, fontWeight:700, color:c.onHand<=0?RED:c.onHand<c.received*0.15?GOLD:GREEN }}>{c.onHand}</td>
+                <td style={{ ...td, fontWeight:700, color:c.countNeeded?GOLD:c.onHand<=0?RED:c.onHand<c.received*0.15?GOLD:GREEN }}>{c.countNeeded?"count needed":c.onHand}</td>
                 <td style={{ ...td, whiteSpace:"nowrap" }}>
                   <button onClick={()=>toggle(l.id,"adjust",{mode:"count",qty:"",reason:ADJ_REASONS[0],notes:""})} style={ghost({padding:"2px 8px",fontSize:11})}>⚖ Adjust</button>{" "}
                   <button onClick={()=>toggle(l.id,"labels",{count:l.cases||1})} style={ghost({padding:"2px 8px",fontSize:11})}>🏷 Labels</button>{" "}
@@ -521,8 +523,8 @@ export function PackagingMaterialsLog({ lots:rows, orders, onSave, onUpdate, onD
                   <div style={{ flex:1, minWidth:160 }}><label style={lbl}>Notes / by</label><input style={inp()} value={fv(l.id,"notes")} onChange={e=>setF(l.id,"notes",e.target.value)}/></div>
                   <button onClick={()=>{
                     const q=Number(fv(l.id,"qty")); if(fv(l.id,"qty")===""||isNaN(q)) return alert("Enter a number.");
-                    const delta=fv(l.id,"mode")==="count"?q-c.onHand:q; if(!delta) return alert("That matches what's on hand — nothing to adjust.");
-                    onUpdate({...l,adjustments:[...(l.adjustments||[]),{date:today(),qty:delta,reason:fv(l.id,"reason"),notes:fv(l.id,"notes"),at:new Date().toISOString()}]});
+                    const delta=fv(l.id,"mode")==="count"?q-c.onHand:q; if(!delta && !l.qtyUnknown) return alert("That matches what's on hand — nothing to adjust.");
+                    onUpdate({...l,qtyUnknown:fv(l.id,"mode")==="count"?false:l.qtyUnknown,adjustments:[...(l.adjustments||[]),{date:today(),qty:delta,reason:fv(l.id,"reason"),notes:fv(l.id,"notes"),at:new Date().toISOString()}]});
                     setOpen(o=>({...o,[l.id]:null}));
                   }} style={mkBtn(GOLD,{padding:"8px 16px",fontSize:12})}>Save adjustment</button>
                   {(l.adjustments||[]).length>0 && <div style={{ width:"100%", fontSize:11, color:"rgba(255,255,255,0.5)", marginTop:6 }}>
@@ -600,7 +602,7 @@ function printTrace(query, results, orders, receiving){
       <div class="meta">${esc(run.prod.productName)} · ${esc(run.po.customer)} · Our ${esc(run.po.poNumber)} line ${run.line} · Batch ${esc(run.prod.batchNumber)}${run.sourceBatch!==run.prod.batchNumber?` (coffee from ${esc(run.sourceBatch)})`:""}<br>
       Packed ${esc(run.packDate||"—")} · Best before ${esc(run.bestBefore||"—")} · Units produced <b>${esc(run.units||"?")}</b> · Units shipped <b>${shipped}</b>${run.customerBoxCode?` · Customer box code ${esc(run.customerBoxCode)}`:""}</div>
       <h3>Coffee &amp; ingredients (backward)</h3>${src?`<table><tr><th>Step</th><th>Batch</th><th>Origin</th><th>Bag marks / lot</th><th>Bags</th><th>Received</th></tr>${src}</table>`:"<p>No bag records on this line.</p>"}
-      <h3>Packaging materials (backward)</h3>${pk?`<table><tr><th>Packaging lot</th><th>Material</th><th>Units used</th><th>Supplier</th><th>Supplier lot</th></tr>${pk}</table>`:`<p>${run.legacyMaterial?`Recorded as text only: “${esc(run.legacyMaterial)}”`:"No packaging lots recorded."}</p>`}
+      <h3>Packaging materials (backward)</h3>${(run.materialCodes||[]).length?`<p>Material known, delivery not recorded: <b>${run.materialCodes.map(esc).join(", ")}</b></p>`:""}${pk?`<table><tr><th>Packaging lot</th><th>Material</th><th>Units used</th><th>Supplier</th><th>Supplier lot</th></tr>${pk}</table>`:`${(run.materialCodes||[]).length?"":`<p>${run.legacyMaterial?`Recorded as text only: “${esc(run.legacyMaterial)}”`:"No packaging lots recorded."}</p>`}`}
       <h3>Shipped to (forward)</h3>${sh?`<table><tr><th>Date</th><th>Customer</th><th>Cust PO</th><th>Qty</th><th>How</th><th>Carrier/ref</th><th>Loaded by</th></tr>${sh}</table>`:"<p>No shipment recorded.</p>"}</div>`;
   }).join("");
   const html=`<!DOCTYPE html><html><head><title>Trace report ${esc(query)}</title><style>
@@ -650,7 +652,8 @@ export function TraceRecall({ orders, receiving, onBackfill, onOpenPO }){
               </div>
               <div><div style={{ ...lbl, color:GOLD }}>Packaging</div>
                 {run.packLots.length?run.packLots.map(l=><div key={l.lotId}><b style={{ color:GOLD, fontFamily:"monospace" }}>{l.lotCode}</b> {l.item}{l.qtyUsed?` × ${l.qtyUsed}`:""} · {l.supplier}{l.supplierLot?` lot ${l.supplierLot}`:""}</div>)
-                  :<div style={{ color:"rgba(255,255,255,0.4)" }}>{run.legacyMaterial?`Text only: “${run.legacyMaterial}”`:"None recorded"}</div>}
+                  :(run.materialCodes||[]).length?null:<div style={{ color:"rgba(255,255,255,0.4)" }}>{run.legacyMaterial?`Text only: “${run.legacyMaterial}”`:"None recorded"}</div>}
+                {(run.materialCodes||[]).map(c=><div key={c}><b style={{ color:GOLD, fontFamily:"monospace" }}>{c}</b> <span style={{ color:"rgba(255,255,255,0.45)" }}>delivery not recorded</span></div>)}
                 {run.customerBoxCode && <div>Customer box code {run.customerBoxCode}</div>}
               </div>
               <div><div style={{ ...lbl, color:TEAL }}>Shipped to</div>
