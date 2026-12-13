@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createClient } from '@supabase/supabase-js';
-import { maxNumber, assignPackagingCodes, addMonths, backfillOrders, PackagingTracePanel, PackagingTraceSummary, ShipmentsPanel, PackagingMaterialsLog, ShipLog, TraceRecall } from './traceability';
+import { maxNumber, lotsOf, lotOnHand, assignPackagingCodes, addMonths, backfillOrders, PackagingTracePanel, PackagingTraceSummary, ShipmentsPanel, PackagingMaterialsLog, ShipLog, TraceRecall } from './traceability';
 
 
 // ─── CONFIG — PASTE YOUR KEYS HERE ──────────────────────────────────────────
@@ -430,7 +430,7 @@ function printReport(po){
       }[step]||[];
       const rows = fields.filter(k=>data[k]).map(k=>`<tr><td class="k">${k.replace(/([A-Z])/g," $1").trim()}</td><td class="v">${data[k]}</td></tr>`).join("");
       const bags = data.selectedBags?.length ? `<div class="bags">Bags: ${data.selectedBags.map(b=>`${b.origin}/${b.bagMarks} ×${b.bagsUsed}`).join(", ")}</div>` : "";
-      const lots = data.packLots?.length ? `<div class="bags">Packaging lots: ${data.packLots.map(l=>`${l.lotCode} ${l.item} (${l.supplier} lot ${l.supplierLot})`).join(", ")}</div>` : "";
+      const lots = data.packLots?.length ? `<div class="bags">Packaging lots: ${data.packLots.map(l=>`${l.lotCode} ${l.item||""}${l.qtyUsed?` ×${l.qtyUsed}`:""}`).join(", ")}</div>` : "";
       const runs = data.extraRuns?.length ? `<div class="bags">More runs: ${data.extraRuns.map(r=>`${r.finishedCode} · ${r.pkgDate} · ${r.unitsProduced} units · best by ${r.bestBefore}`).join("; ")}</div>` : "";
       return `<div class="step done" style="border-left:3px solid ${color}"><b style="color:${color}">${STEP_ICON[step]||"•"} ${STEP_LABELS[step]}</b>${bags}${lots}${runs}<table>${rows}</table></div>`;
     }).join("");
@@ -2087,7 +2087,10 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
   const handleSaveStep=(prod,step)=>{
     const key=`${prod.id}_${step}`;
     let data=withDefaults(step,{...(drafts[key]||{}),completedAt:new Date().toISOString(),batchNumber:prod.batchNumber});
-    if(step==="packaging") data=assignPackagingCodes(data,prod,orders||[]);
+    if(step==="packaging"){
+      if(!(data.packLots||[]).length && !window.confirm("No packaging lot picked for this run. Save anyway?")) return;
+      data=assignPackagingCodes(data,prod,orders||[]);
+    }
     onUpdateStep(po.id,key,data);
     setActiveStep(null);
     setStepFlash(key); setTimeout(()=>setStepFlash(null),2500);
@@ -3058,8 +3061,9 @@ export default function CoffeeCRM(){
           };
         });
       } else if(tabName==="packmaterials"){
-        data = packLots.map(l=>({ "Our Lot": l.lotCode, Received: l.date, Supplier: l.supplier, Item: l.item, Description: l.description||"",
-          "Supplier Lot": l.supplierLot, Qty: l.qty, Unit: l.unit, "Invoice #": l.invoice||"", "Letter/COA on file": l.letterOnFile||"", Status: l.status||"Active", Notes: l.notes||"" }));
+        data = lotsOf(packLots).map(l=>{ const c=lotOnHand(l,orders); return { "Lot Code": l.lotCode, "Material Code": l.materialCode||"", Material: l.materialName||l.item||"",
+          Received: l.date, Supplier: l.supplier||"", "Supplier Lot": l.supplierLot||"", "Units Received": c.received, "Units Used": c.used, Adjustments: c.adj, "On Hand": c.onHand,
+          Cases: l.cases||"", "Invoice #": l.invoice||"", "Letter/COA on file": l.letterOnFile||"", Status: l.status||"Active", Notes: l.notes||"" }; });
       } else if(tabName==="shiplog" || tabName==="trace"){
         data = [];
         orders.forEach(po=>(po.shipments||[]).forEach(sh=>(sh.items||[]).forEach(it=>data.push({
