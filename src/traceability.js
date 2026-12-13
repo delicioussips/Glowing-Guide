@@ -9,7 +9,7 @@ const lbl = { fontSize:11, color:"rgba(255,255,255,0.42)", textTransform:"upperc
 const mkBtn=(bg,x={})=>({ background:bg, color:"#fff", border:"none", borderRadius:6, padding:"9px 20px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit", letterSpacing:"0.04em", ...x });
 const ghost=(x={})=>({ background:"transparent", border:"1px solid rgba(255,255,255,0.15)", borderRadius:6, color:"rgba(255,255,255,0.55)", cursor:"pointer", fontFamily:"inherit", fontSize:12, padding:"6px 14px", ...x });
 const GOLD="#D4A853", PURPLE="#A855F7", ORANGE="#C8702A", GREEN="#3DAA6A", RED="#E8531A", TEAL="#1AB8CF";
-const today = () => new Date().toISOString().slice(0,10);
+const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }; // local date, not UTC
 const esc = s => String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 export const PACK_SUPPLIERS = ["Donald Palmer","Soestern","Customer-supplied"];
