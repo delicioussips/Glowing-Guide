@@ -2304,7 +2304,7 @@ function PODetailModal({ po, inventoryRows, onClose, onUpdateStep, onDeleteStep,
                         {done && !isEditing && (
                           <div style={{ padding:"10px 15px 14px", borderTop:"1px solid rgba(255,255,255,0.05)" }}>
                             <div style={{ display:"flex", gap:16, flexWrap:"wrap" }}>
-                              {Object.entries(stepData).filter(([k,v])=>k!=="completedAt"&&k!=="selectedBags"&&v&&typeof v!=="object"&&String(v).length<80).map(([k,v])=>(
+                              {Object.entries(stepData).filter(([k,v])=>!["completedAt","selectedBags","codeBackfilled","codeBackfilledAt"].includes(k)&&v&&typeof v!=="object"&&String(v).length<80).map(([k,v])=>(
                                 <div key={k}>
                                   <div style={{ fontSize:9, color:"rgba(255,255,255,0.28)", textTransform:"uppercase", letterSpacing:"0.08em" }}>{k.replace(/([A-Z])/g," $1").trim()}</div>
                                   <div style={{ fontSize:12, color:"#F5EDD8", marginTop:2 }}>{String(v)}</div>
@@ -3109,7 +3109,7 @@ export default function CoffeeCRM(){
               data.push({
                 "PO #": po.poNumber, Customer: po.customer, Batch: prod.batchNumber,
                 Product: prod.productName, "Roast Profile": prod.roastProfile||"",
-                ...Object.fromEntries(Object.entries(stepData).filter(([k])=>!["selectedBags","completedAt","batchNumber"].includes(k)).map(([k,v])=>[k.replace(/([A-Z])/g," $1").trim(), Array.isArray(v)?JSON.stringify(v):v])),
+                ...Object.fromEntries(Object.entries(stepData).filter(([k])=>!["selectedBags","completedAt","batchNumber","codeBackfilled","codeBackfilledAt"].includes(k)).map(([k,v])=>[k.replace(/([A-Z])/g," $1").trim(), Array.isArray(v)?JSON.stringify(v):v])),
                 "Completed At": stepData.completedAt?new Date(stepData.completedAt).toLocaleDateString():""
               });
             }
